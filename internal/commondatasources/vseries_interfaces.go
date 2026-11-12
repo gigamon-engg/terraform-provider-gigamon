@@ -112,11 +112,11 @@ func (d *VSeriesInterfaces) Metadata(_ context.Context, req datasource.MetadataR
 func (d *VSeriesInterfaces) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = dsschema.Schema{
 		MarkdownDescription: "Gigamon vSeries interface mappings for all vSeries nodes under a Fabric connection. " +
-			"Builds per-node IP ↔ interface-name maps across platforms (anyCloud, VMware ESXi, etc).",
+			"Builds per-node IP ↔ interface-name maps for AWS, anyCloud, and VMware ESXi.",
 
 		Attributes: map[string]dsschema.Attribute{
 			"connection_id": dsschema.StringAttribute{
-				MarkdownDescription: "Fabric Manager connection ID associated with the vSeries nodes.",
+				MarkdownDescription: "Typed Fabric Manager connection ID associated with the vSeries nodes: connection::aws::<uuid>, connection::anyCloud::<uuid>, or connection::vmwareEsxi::<uuid>.",
 				Required:            true,
 			},
 
@@ -134,7 +134,7 @@ func (d *VSeriesInterfaces) Schema(_ context.Context, _ datasource.SchemaRequest
 							Computed:            true,
 						},
 						"platform": dsschema.StringAttribute{
-							MarkdownDescription: "vSeries node platform (e.g. anyCloud, vmwareEsxi).",
+							MarkdownDescription: "vSeries node platform (aws, anyCloud, or vmwareEsxi).",
 							Computed:            true,
 						},
 
@@ -475,6 +475,10 @@ func getVSeriesNodesForConn(
 	)
 
 	switch platform {
+	case commonutils.TypeAWS:
+		path = "api/v1.3/cloud/aws/fabricDeployment/vseriesNodes"
+		label = "aws"
+
 	case commonutils.TypeThirdPartyOrchestration:
 		// AnyCloud / 3PO style connections across AWS/Azure/GCP/Nutanix/etc.
 		path = "api/v1.3/cloud/anyCloud/fabricNodes/vseriesNodes"

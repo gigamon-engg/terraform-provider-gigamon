@@ -80,26 +80,28 @@ type EsxiVMSpec struct {
 
 // EsxiFabricModel describes the fabric resource data model.
 type EsxiFabricModel struct {
-	Name          types.String           `tfsdk:"name"`
-	ConnectionId  types.String           `tfsdk:"connection_id"`
-	DatacenterRef types.String           `tfsdk:"datacenter_moref"`
-	FormFactor    types.String           `tfsdk:"form_factor"`
-	ImageId       types.String           `tfsdk:"image_id"`
-	HostSpec      map[string]*EsxiVMSpec `tfsdk:"host_vm_spec"`
-	Id            types.String           `tfsdk:"id"`
-	Timeout       types.Int32            `tfsdk:"timeout"`
+	Name            types.String           `tfsdk:"name"`
+	ConnectionId    types.String           `tfsdk:"connection_id"`
+	DatacenterRef   types.String           `tfsdk:"datacenter_moref"`
+	FormFactor      types.String           `tfsdk:"form_factor"`
+	ImageId         types.String           `tfsdk:"image_id"`
+	UpgradeApproach types.String           `tfsdk:"upgrade_approach"`
+	HostSpec        map[string]*EsxiVMSpec `tfsdk:"host_vm_spec"`
+	Id              types.String           `tfsdk:"id"`
+	Timeout         types.Int32            `tfsdk:"timeout"`
 }
 
 // EsxiFabricModelCheck to ensure that the fabric model is usable
 type EsxiFabricModelCheck struct {
-	Name          types.String `tfsdk:"name"`
-	ConnectionId  types.String `tfsdk:"connection_id"`
-	DatacenterRef types.String `tfsdk:"datacenter_moref"`
-	FormFactor    types.String `tfsdk:"form_factor"`
-	ImageId       types.String `tfsdk:"image_id"`
-	HostSpec      types.Map    `tfsdk:"host_vm_spec"`
-	Id            types.String `tfsdk:"id"`
-	Timeout       types.Int32  `tfsdk:"timeout"`
+	Name            types.String `tfsdk:"name"`
+	ConnectionId    types.String `tfsdk:"connection_id"`
+	DatacenterRef   types.String `tfsdk:"datacenter_moref"`
+	FormFactor      types.String `tfsdk:"form_factor"`
+	ImageId         types.String `tfsdk:"image_id"`
+	UpgradeApproach types.String `tfsdk:"upgrade_approach"`
+	HostSpec        types.Map    `tfsdk:"host_vm_spec"`
+	Id              types.String `tfsdk:"id"`
+	Timeout         types.Int32  `tfsdk:"timeout"`
 }
 
 // TF Schema for management interface spec for the Vseries Node Spec
@@ -337,6 +339,18 @@ func FabficModelSchema() schema.Schema {
 					stringplanmodifier.UseStateForUnknown(),
 				},
 			},
+			"upgrade_approach": schema.StringAttribute{
+				MarkdownDescription: "Upgrade ordering strategy for vSeries nodes. Allowed values are deleteFirst and createFirst. Default is deleteFirst.",
+				Optional:            true,
+				Computed:            true,
+				Default:             stringdefault.StaticString("deleteFirst"),
+				Validators: []validator.String{
+					stringvalidator.OneOf("deleteFirst", "createFirst"),
+				},
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
+			},
 			"id": schema.StringAttribute{
 				MarkdownDescription: "ID of this fabric deployment for later use",
 				Computed:            true,
@@ -409,6 +423,7 @@ func (f *EsxiFabric) UpdateGOtoTF(
 	goData *esxiutils.EsxiFabric,
 	tfData *EsxiFabricModel,
 	deploymentId string,
+	upgradeApproach types.String,
 ) (int, error) {
 
 	healthyCount, err := esxiutils.GetDeploymentUpdate(ctx, deploymentId, goData, f.fmClient)
@@ -429,6 +444,7 @@ func (f *EsxiFabric) UpdateGOtoTF(
 	tfData.DatacenterRef = types.StringValue(goData.DatacenterRef.VcKey)
 	tfData.FormFactor = types.StringValue(goData.FormFactor)
 	tfData.ImageId = types.StringValue(goData.ImageId)
+	tfData.UpgradeApproach = upgradeApproach
 	tfData.HostSpec = make(map[string]*EsxiVMSpec)
 	for _, fmHost := range goData.HostSpecs {
 		tfHost := &EsxiVMSpec{}
@@ -653,7 +669,7 @@ func (f *EsxiFabric) Create(ctx context.Context, req resource.CreateRequest, res
 		select {
 		case <-ticker.C:
 			// Get the Vsereis Node details and update the TF computed results
-			count, err := f.UpdateGOtoTF(myCtx, goData, &data, deploymentId)
+			count, err := f.UpdateGOtoTF(myCtx, goData, &data, deploymentId, data.UpgradeApproach)
 			if err != nil {
 				resp.Diagnostics.AddError(
 					"Unable to deploy fabric",
@@ -698,7 +714,7 @@ func (f *EsxiFabric) Read(ctx context.Context, req resource.ReadRequest, resp *r
 		return
 	}
 	// Read from FM and update our Model data
-	_, err = f.UpdateGOtoTF(ctx, goData, &data, deploymentId)
+	_, err = f.UpdateGOtoTF(ctx, goData, &data, deploymentId, data.UpgradeApproach)
 	if err != nil {
 		var fmErr *fmclient.FMErrors
 		if errors.As(err, &fmErr) {
@@ -768,6 +784,7 @@ func (f *EsxiFabric) Update(ctx context.Context, req resource.UpdateRequest, res
 		&planGoStruct,
 		deploymentId,
 		f.fmClient,
+		planData.UpgradeApproach.ValueString(),
 	)
 	if err != nil {
 		resp.Diagnostics.AddError(
@@ -835,7 +852,7 @@ func (f *EsxiFabric) Update(ctx context.Context, req resource.UpdateRequest, res
 		select {
 		case <-ticker.C:
 			// Get the Vsereis Node details and update the TF computed results
-			count, err := f.UpdateGOtoTF(myCtx, &planGoStruct, &planData, deploymentId)
+			count, err := f.UpdateGOtoTF(myCtx, &planGoStruct, &planData, deploymentId, planData.UpgradeApproach)
 			if err != nil {
 				resp.Diagnostics.AddError(
 					"Unable to deploy fabric",

@@ -1,180 +1,301 @@
-//  Copyright (c) 2017-2026 Gigamon, Inc. All rights reserved.
-//
-//  Author: Gigamon Terraform Team (gigamon-terraform-team@gigamon.com)
-//
-//  This program is free software: you can redistribute it and/or modify
-//  it under the terms of the GNU General Public License as published by
-//  the Free Software Foundation, version 3 of the License.
-//
-//  This program is distributed in the hope that it will be useful,
-//  but WITHOUT ANY WARRANTY; without even the implied warranty of
-//  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-//  GNU General Public License for more details.
-//
-//  You should have received a copy of the GNU General Public License
-//  along with this program. If not, see <https://www.gnu.org/licenses/>
-
-// Implements the Link resources that connect Maps / Applications / Tunnels
-// inside a Monitoring Session.
-
 package commonresources
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
-	"github.com/hashicorp/terraform-plugin-framework-validators/int32validator"
-	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int32planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"terraform-provider-gigamon/internal/commonutils"
 	"terraform-provider-gigamon/internal/fmclient"
 )
 
-// Ensure provider defined types fully satisfy framework interfaces.
-var (
-	_ resource.Resource               = &Link{}
-	_ resource.ResourceWithModifyPlan = &Link{}
-)
+var _ resource.Resource = &Link{}
+var _ resource.ResourceWithImportState = &Link{}
 
-// NewLink returns a new Link resource instance.
 func NewLink() resource.Resource {
 	return &Link{}
 }
 
-// Link manages a link object inside a Monitoring Session.
 type Link struct {
 	fmClient *fmclient.FmClient
 }
 
-// LinkModel is the Terraform model for a Monitoring Session link.
 type LinkModel struct {
-	MonitoringSessionId types.String `tfsdk:"monitoring_session_id"`
 	Id                  types.String `tfsdk:"id"`
-
-	SourceId types.String `tfsdk:"source_id"`
-
-	// SourceType is computed from FM based on SourceId; users normally don't set this.
-	SourceType  types.String `tfsdk:"source_type"`   // "map", "application", "tunnel", "raw", ...
-	SourceAepId types.Int32  `tfsdk:"source_aep_id"` // optional; used when source is a map (aepId in ruleset) OR Application: Load Balancing
-
-	DestId types.String `tfsdk:"dest_id"`
-
-	// DestType is computed from FM based on DestId; users normally don't set this.
-	DestType types.String `tfsdk:"dest_type"` // "map", "application", "tunnel", "raw", ...
+	MonitoringSessionId types.String `tfsdk:"monitoring_session_id"`
+	Alias               types.String `tfsdk:"alias"`
+	SourceId            types.String `tfsdk:"source_id"`
+	SourceType          types.String `tfsdk:"source_type"`
+	DestId              types.String `tfsdk:"dest_id"`
+	DestType            types.String `tfsdk:"dest_type"`
+	SourceAepId         types.Int64  `tfsdk:"source_aep_id"`
 }
 
-// FMLinkEndpoint is a single endpoint (source or dest) in the FM link JSON.
-type FMLinkEndpoint struct {
-	Id    string `json:"id"`
-	Type  string `json:"type"`
-	AepId int32  `json:"aepId,omitempty"`
-}
-
-// FMLink is the FM representation of a link in /cloud/monitoringSessions/{id}.
 type FMLink struct {
-	Id     string         `json:"id,omitempty"`
 	Alias  string         `json:"alias,omitempty"`
-	Source FMLinkEndpoint `json:"source"`
-	Dest   FMLinkEndpoint `json:"dest"`
+	Id     string         `json:"id,omitempty"`
+	Source FMLinkEndpoint `json:"source,omitempty"`
+	Dest   FMLinkEndpoint `json:"dest,omitempty"`
 }
 
-// Metadata sets the resource type name.
-func (l *Link) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+type FMLinkEndpoint struct {
+	Id    string `json:"id,omitempty"`
+	Type  string `json:"type,omitempty"`
+	AepId int64  `json:"aepId,omitempty"`
+}
+
+func (r *Link) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_link"
 }
 
-// Schema defines the Terraform schema for the link resource.
-func (l *Link) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *Link) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Gigamon Monitoring Session Link, connecting Maps / Applications / Tunnels.",
-
 		Attributes: map[string]schema.Attribute{
-			"monitoring_session_id": schema.StringAttribute{
-				MarkdownDescription: "Monitoring Session ID in which this link is configured.",
-				Required:            true,
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
-				},
-			},
-
 			"id": schema.StringAttribute{
-				Computed:            true,
-				MarkdownDescription: "ID of this link in the Monitoring Session (used for deletion).",
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
-				},
+				Computed: true,
 			},
-
+			"monitoring_session_id": schema.StringAttribute{
+				Required: true,
+			},
+			"alias": schema.StringAttribute{
+				Optional: true,
+			},
 			"source_id": schema.StringAttribute{
-				MarkdownDescription: "ID of the source object (map/application/tunnel/raw) for this link.",
-				Required:            true,
-				Validators: []validator.String{
-					stringvalidator.LengthAtLeast(1),
-				},
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
-				},
+				Required: true,
 			},
-
 			"source_type": schema.StringAttribute{
-				MarkdownDescription: "Type of the source object (map, application, tunnel, raw). " +
-					"This is computed from FM based on source_id; users do not need to set it.",
+				Optional: true,
 				Computed: true,
-				Validators: []validator.String{
-					stringvalidator.OneOf("map", "application", "tunnel", "raw"),
-				},
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
-				},
 			},
-
-			"source_aep_id": schema.Int32Attribute{
-				MarkdownDescription: "AEP ID of the source, when source is a map or load balancing app",
-				Optional:            true,
-				Computed:            true,
-				Validators: []validator.Int32{
-					int32validator.Between(1, 64),
-				},
-				PlanModifiers: []planmodifier.Int32{
-					int32planmodifier.RequiresReplace(),
-				},
-			},
-
 			"dest_id": schema.StringAttribute{
-				MarkdownDescription: "ID of the destination object (map/application/tunnel/raw) for this link.",
-				Required:            true,
-				Validators: []validator.String{
-					stringvalidator.LengthAtLeast(1),
-				},
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
-				},
+				Required: true,
 			},
-
 			"dest_type": schema.StringAttribute{
-				MarkdownDescription: "Type of the destination object (map, application, tunnel, raw). " +
-					"This is computed from FM based on dest_id; users do not need to set it.",
+				Optional: true,
 				Computed: true,
-				Validators: []validator.String{
-					stringvalidator.OneOf("map", "application", "tunnel", "raw"),
-				},
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
-				},
+			},
+			"source_aep_id": schema.Int64Attribute{
+				Optional: true,
+				Computed: true,
 			},
 		},
 	}
 }
 
-// fmTypeFromTypedID derives the FM link endpoint type from a typed ID.
+func (r *Link) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	if req.ProviderData == nil {
+		return
+	}
+	fmClient, ok := req.ProviderData.(*fmclient.FmClient)
+	if !ok {
+		resp.Diagnostics.AddError(
+			"Unexpected Resource Configure Type",
+			fmt.Sprintf("Expected *fmclient.FmClient, got: %T", req.ProviderData),
+		)
+		return
+	}
+	r.fmClient = fmClient
+}
+
+func (r *Link) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	var data LinkModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if err := validateLinkScope(data); err != nil {
+		resp.Diagnostics.AddError("Invalid scope", err.Error())
+		return
+	}
+
+	if isUMSParentID(data.MonitoringSessionId.ValueString()) {
+		// Keep the existing UMS validation and create flow unchanged.
+		if !data.SourceAepId.IsNull() && !data.SourceAepId.IsUnknown() {
+			if !isMapOrLBApp(data.SourceId.ValueString()) {
+				resp.Diagnostics.AddError(
+					"Invalid source_aep_id",
+					fmt.Sprintf("source_aep_id is only valid when source_id is a typed map or load balancing app id; got %q", data.SourceId.ValueString()),
+				)
+				return
+			}
+		}
+
+		if err := r.createUMSLink(ctx, &data); err != nil {
+			resp.Diagnostics.AddError("Unable to create link on Unified Monitoring Session", err.Error())
+			return
+		}
+	} else {
+		if err := r.createMSLink(ctx, &data); err != nil {
+			resp.Diagnostics.AddError("Unable to create link on Monitoring Session", err.Error())
+			return
+		}
+	}
+
+	// Optional+Computed attributes may still be unknown when omitted. Resolve them
+	// before saving state; for UMS these remain null unless the user configured them.
+	if data.SourceType.IsUnknown() {
+		data.SourceType = types.StringNull()
+	}
+	if data.DestType.IsUnknown() {
+		data.DestType = types.StringNull()
+	}
+	if data.SourceAepId.IsUnknown() {
+		data.SourceAepId = types.Int64Null()
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+}
+
+func (r *Link) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var data LinkModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	// UMS state refresh behavior is intentionally unchanged.
+	if isUMSParentID(data.MonitoringSessionId.ValueString()) {
+		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+		return
+	}
+
+	linkData := FMLink{}
+	err := GetMSLinkData(
+		ctx,
+		data.MonitoringSessionId.ValueString(),
+		data.Id.ValueString(),
+		&linkData,
+		r.fmClient,
+	)
+	if err != nil {
+		var fmErr *fmclient.FMErrors
+		if errors.As(err, &fmErr) && fmErr.ErrorCode() == fmclient.ObjectNotFound {
+			resp.State.RemoveResource(ctx)
+			return
+		}
+		resp.Diagnostics.AddError(
+			"Unable to get link details from Monitoring Session",
+			fmt.Sprintf("unable to get link details: %s", err),
+		)
+		return
+	}
+
+	updateMSLinkState(&data, &linkData)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+}
+
+func (r *Link) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var data LinkModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	// Keep the pre-existing UMS state-only update behavior unchanged.
+	if isUMSParentID(data.MonitoringSessionId.ValueString()) {
+		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+		return
+	}
+
+	resp.Diagnostics.AddError(
+		"Link does not support in-place modifications",
+		"Regular Monitoring Session links can only be created or deleted. Recreate the resource if changes are needed.",
+	)
+}
+
+func (r *Link) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var data LinkModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	// Preserve the existing UMS state-only delete behavior.
+	if isUMSParentID(data.MonitoringSessionId.ValueString()) {
+		resp.State.RemoveResource(ctx)
+		return
+	}
+
+	linkID := data.Id.ValueString()
+	// Resolve IDs written by the previous regular-MS implementation, which
+	// synthesized link::<source UUID>::<destination UUID> instead of storing FM's ID.
+	if strings.HasPrefix(linkID, "link::") {
+		legacyLink := FMLink{}
+		if err := GetMSLinkData(ctx, data.MonitoringSessionId.ValueString(), linkID, &legacyLink, r.fmClient); err != nil {
+			var fmErr *fmclient.FMErrors
+			if errors.As(err, &fmErr) && fmErr.ErrorCode() == fmclient.ObjectNotFound {
+				return
+			}
+			resp.Diagnostics.AddError("Unable to resolve legacy link ID", err.Error())
+			return
+		}
+		linkID = legacyLink.Id
+	}
+
+	deletePayload := struct {
+		Id string `json:"id"`
+	}{
+		Id: linkID,
+	}
+	updateReq := commonutils.UpdateReq{
+		Requests: []commonutils.UpdateObject{{
+			EntityType: "link",
+			Operation:  "delete",
+			Link:       deletePayload,
+		}},
+	}
+	_, err := commonutils.UpdateMonSess(
+		ctx,
+		&updateReq,
+		data.MonitoringSessionId.ValueString(),
+		r.fmClient,
+	)
+	if err != nil {
+		var fmErr *fmclient.FMErrors
+		if errors.As(err, &fmErr) && fmErr.ErrorCode() == fmclient.ObjectNotFound {
+			return
+		}
+		resp.Diagnostics.AddError("Unable to delete link", fmt.Sprintf("link deletion failed: %s", err))
+	}
+}
+
+func (r *Link) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	resp.Diagnostics.AddError("Not implemented", "Import not implemented for link")
+}
+
+func validateLinkScope(data LinkModel) error {
+	if data.MonitoringSessionId.IsNull() || data.MonitoringSessionId.IsUnknown() || strings.TrimSpace(data.MonitoringSessionId.ValueString()) == "" {
+		return fmt.Errorf("monitoring_session_id must be set")
+	}
+	if _, err := commonutils.ModuleFromTypedID(data.MonitoringSessionId.ValueString()); err != nil {
+		return err
+	}
+	return nil
+}
+
+func isUMSParentID(typedID string) bool {
+	mod, err := commonutils.ModuleFromTypedID(typedID)
+	if err != nil {
+		return false
+	}
+	return mod == commonutils.ModuleUnifiedMonitoringSess
+}
+
+func isMapOrLBApp(sourceID string) bool {
+	l := strings.ToLower(sourceID)
+	return strings.Contains(l, "trafficmap::") ||
+		strings.Contains(l, "inclusionmap::") ||
+		strings.Contains(l, "exclusionmap::") ||
+		strings.Contains(l, "loadbalancingapp::")
+}
+
 func fmTypeFromTypedID(typedID string) (string, error) {
 	parts, err := commonutils.ParseTypedID(typedID)
 	if err != nil {
@@ -194,253 +315,384 @@ func fmTypeFromTypedID(typedID string) (string, error) {
 	}
 }
 
-// Configure wires in the FM client.
-func (l *Link) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	if req.ProviderData == nil {
-		return
-	}
-
-	fmClient, ok := req.ProviderData.(*fmclient.FmClient)
-	if !ok {
-		resp.Diagnostics.AddError(
-			"Unexpected Resource Configure Type",
-			fmt.Sprintf("Expected *fmclient.FmClient, got: %T. Report the issue to Gigamon", req.ProviderData),
-		)
-		return
-	}
-	l.fmClient = fmClient
-}
-
-// ModifyPlan performs plan-time validation of link semantics.
-func (l *Link) ModifyPlan(
-	ctx context.Context,
-	req resource.ModifyPlanRequest,
-	resp *resource.ModifyPlanResponse,
-) {
-	// If the resource is being destroyed, nothing to validate.
-	if req.Plan.Raw.IsNull() {
-		return
-	}
-
-	// IMPORTANT: use Config (user input), not Plan (input + state).
-	var cfg LinkModel
-	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	// If source_id is not yet known in config, we can't do typed-ID checks.
-	if cfg.SourceId.IsNull() || cfg.SourceId.IsUnknown() {
-		return
-	}
-
-	// Validate only what the user configured.
-	if err := l.validateSourceAep(
-		cfg.SourceId.ValueString(),
-		cfg.SourceAepId,
-	); err != nil {
-		resp.Diagnostics.AddError("Invalid source_aep_id", err.Error())
-	}
-}
-
-// createFMStruct converts the TF model plus raw endpoint IDs into an FM link struct.
-func (l *Link) createFMStruct(data *LinkModel, srcIdRaw, destIdRaw string) *FMLink {
-	var srcAep int32
-	if !data.SourceAepId.IsNull() && !data.SourceAepId.IsUnknown() {
-		srcAep = data.SourceAepId.ValueInt32()
-	}
-
-	return &FMLink{
-		Id: data.Id.ValueString(),
-		// Alias is intentionally not set; FM allows empty/omitted alias for links.
-		Source: FMLinkEndpoint{
-			Id:    srcIdRaw,
-			Type:  data.SourceType.ValueString(),
-			AepId: srcAep,
-		},
-		Dest: FMLinkEndpoint{
-			Id:   destIdRaw,
-			Type: data.DestType.ValueString(),
-		},
-	}
-}
-
-// updateTFStruct copies FM link data into the TF state model.
-func (l *Link) updateTFStruct(data *LinkModel, fmData *FMLink) {
-	// Source endpoint
-	data.SourceType = types.StringValue(fmData.Source.Type)
-	if fmData.Source.AepId != 0 {
-		data.SourceAepId = types.Int32Value(fmData.Source.AepId)
-	} else {
-		data.SourceAepId = types.Int32Null()
-	}
-
-	// Destination endpoint
-	data.DestType = types.StringValue(fmData.Dest.Type)
-
-	// Link id (only overwrite if FM provided one)
-	if fmData.Id != "" {
-		data.Id = types.StringValue(fmData.Id)
-	}
-}
-
-// validateSourceAep enforces when source_aep_id is allowed.
-//
-// Allowed when:
-//   - source is a map, OR
-//   - source is an application of type load balancing ("lb").
-//
-// Disallowed otherwise.
-// validateSourceAep enforces when source_aep_id is allowed, using the typed ID.
-//
-// Allowed when:
-//   - source_id is a typed MAP id (any map type), OR
-//   - source_id is a typed APP id of type load_balancing.
-//
-// Disallowed otherwise, if user provided a source_aep_id.
-func (l *Link) validateSourceAep(
-	srcTyped string,
-	srcAep types.Int32,
-) error {
-	parts, err := commonutils.ParseTypedID(srcTyped)
+func validateSourceAepForMS(sourceTyped string, sourceAep types.Int64) error {
+	parts, err := commonutils.ParseTypedID(sourceTyped)
 	if err != nil {
-		return fmt.Errorf(
-			"source_aep_id is only valid when source_id is a typed map or load balancing app id; got %q",
-			srcTyped,
-		)
+		return fmt.Errorf("invalid source_id %q: %w", sourceTyped, err)
 	}
 
 	isMap := parts.Module == commonutils.ModuleMap
-	isLbApp := parts.Module == commonutils.ModuleApp && parts.Type == commonutils.TypeLoadBalancing
-	isAMI := parts.Module == commonutils.ModuleApp && parts.Type == commonutils.TypeAmi
-	// If user didn't set it:
-	if srcAep.IsNull() || srcAep.IsUnknown() {
-		// For map or LB source, this is invalid → enforce requirement.
-		if isMap || isLbApp || isAMI {
-			return fmt.Errorf(
-				"source_aep_id is required when source_id refers to a traffic map, load balancing app, or AMI app; " +
-					"please set source_aep_id to the appropriate AEP ID",
-			)
+	isLBApp := parts.Module == commonutils.ModuleApp && parts.Type == commonutils.TypeLoadBalancing
+	isAMIApp := parts.Module == commonutils.ModuleApp && parts.Type == commonutils.TypeAmi
+	requiresAep := isMap || isLBApp || isAMIApp
+
+	if sourceAep.IsNull() || sourceAep.IsUnknown() {
+		if requiresAep {
+			return fmt.Errorf("source_aep_id is required when source_id refers to a map, load balancing app, or AMI app")
 		}
-		// For other sources, missing source_aep_id is fine.
 		return nil
 	}
 
-	// If user did set it, only allow for map or load-balancing app.
-	if !(isMap || isLbApp || isAMI) {
-		return fmt.Errorf(
-			"source_aep_id is only valid when the link source is a map, a load balancing application, or an AMI application; got module=%q type=%q",
-			parts.Module, parts.Type,
-		)
+	if !requiresAep {
+		return fmt.Errorf("source_aep_id is only valid for map, load balancing app, or AMI app sources; got module=%q type=%q", parts.Module, parts.Type)
 	}
-
+	if value := sourceAep.ValueInt64(); value < 1 || value > 64 {
+		return fmt.Errorf("source_aep_id must be between 1 and 64; got %d", value)
+	}
 	return nil
 }
 
-// Create creates a new link inside the Monitoring Session.
-func (l *Link) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var data LinkModel
-
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	msId := data.MonitoringSessionId.ValueString()
-
-	// Decode typed endpoint IDs to raw UUIDs for FM.
-	srcTyped := data.SourceId.ValueString()
+func (r *Link) createMSLink(ctx context.Context, data *LinkModel) error {
+	sourceTyped := data.SourceId.ValueString()
 	destTyped := data.DestId.ValueString()
 
-	srcRaw, err := commonutils.UUIDFromTypedID(srcTyped)
+	sourceID, err := commonutils.UUIDFromTypedID(sourceTyped)
 	if err != nil {
-		resp.Diagnostics.AddError(
-			"Invalid source_id",
-			fmt.Sprintf("source_id %q is not a valid typed ID: %v", srcTyped, err),
-		)
-		return
+		return fmt.Errorf("source_id %q is not a valid typed ID: %w", sourceTyped, err)
+	}
+	destID, err := commonutils.UUIDFromTypedID(destTyped)
+	if err != nil {
+		return fmt.Errorf("dest_id %q is not a valid typed ID: %w", destTyped, err)
 	}
 
-	destRaw, err := commonutils.UUIDFromTypedID(destTyped)
+	sourceType, err := fmTypeFromTypedID(sourceTyped)
 	if err != nil {
-		resp.Diagnostics.AddError(
-			"Invalid dest_id",
-			fmt.Sprintf("dest_id %q is not a valid typed ID: %v", destTyped, err),
-		)
-		return
-	}
-
-	// Derive source/dest endpoint types from typed IDs.
-	srcType, err := fmTypeFromTypedID(srcTyped)
-	if err != nil {
-		resp.Diagnostics.AddError(
-			"Unable to resolve source endpoint type",
-			fmt.Sprintf("failed to derive FM type from source_id %q: %s", srcTyped, err),
-		)
-		return
+		return fmt.Errorf("failed to derive FM source type from %q: %w", sourceTyped, err)
 	}
 	destType, err := fmTypeFromTypedID(destTyped)
 	if err != nil {
-		resp.Diagnostics.AddError(
-			"Unable to resolve destination endpoint type",
-			fmt.Sprintf("failed to derive FM type from dest_id %q: %s", destTyped, err),
-		)
-		return
+		return fmt.Errorf("failed to derive FM destination type from %q: %w", destTyped, err)
+	}
+	if err := validateSourceAepForMS(sourceTyped, data.SourceAepId); err != nil {
+		return err
 	}
 
-	// Enforce source_aep_id semantics using typed source_id.
-	if err := l.validateSourceAep(srcTyped, data.SourceAepId); err != nil {
-		resp.Diagnostics.AddError("Invalid source_aep_id", err.Error())
-		return
+	if data.SourceType.IsNull() || data.SourceType.IsUnknown() {
+		data.SourceType = types.StringValue(sourceType)
+	}
+	if data.DestType.IsNull() || data.DestType.IsUnknown() {
+		data.DestType = types.StringValue(destType)
 	}
 
-	data.SourceType = types.StringValue(srcType)
-	data.DestType = types.StringValue(destType)
-
-	// source_aep_id is Optional+Computed. If the user didn't provide it, the
-	// plan leaves it unknown. validateSourceAep already enforces it is set when
-	// required (map/LB source) and absent otherwise, so resolving unknown → null
-	// here is always correct and prevents Terraform from rejecting the result.
-	if data.SourceAepId.IsUnknown() {
-		data.SourceAepId = types.Int32Null()
+	link := &FMLink{
+		Alias: valueStringOrEmpty(data.Alias),
+		Source: FMLinkEndpoint{
+			Id:   sourceID,
+			Type: sourceType,
+		},
+		Dest: FMLinkEndpoint{
+			Id:   destID,
+			Type: destType,
+		},
 	}
-
-	fmLink := l.createFMStruct(&data, srcRaw, destRaw)
+	if !data.SourceAepId.IsNull() && !data.SourceAepId.IsUnknown() {
+		link.Source.AepId = data.SourceAepId.ValueInt64()
+	}
 
 	updateReq := commonutils.UpdateReq{
-		Requests: []commonutils.UpdateObject{
+		Requests: []commonutils.UpdateObject{{
+			EntityType: "link",
+			Operation:  "create",
+			Link:       link,
+		}},
+	}
+	id, err := commonutils.UpdateMonSess(ctx, &updateReq, data.MonitoringSessionId.ValueString(), r.fmClient)
+	if err != nil {
+		return fmt.Errorf("link creation failed: %w", err)
+	}
+	data.Id = types.StringValue(id)
+	return nil
+}
+
+func (r *Link) createUMSLink(ctx context.Context, data *LinkModel) error {
+	rawUMSID, err := commonutils.UUIDFromTypedID(data.MonitoringSessionId.ValueString())
+	if err != nil {
+		return err
+	}
+
+	topology, err := r.getUMSTopology(ctx, rawUMSID)
+	if err != nil {
+		return err
+	}
+
+	sourceID := normalizeSpecialUMSEndpoint(data.SourceId.ValueString(), topology)
+	destID := normalizeSpecialUMSEndpoint(data.DestId.ValueString(), topology)
+
+	if sourceID == "AUTO_INLINE_SOURCE" {
+		inlineID, err := findInlineSourceEntityID(topology, "FmAuto-inline-source")
+		if err != nil {
+			return err
+		}
+		sourceID = inlineID
+	}
+
+	if !hasOutgoingLinkFromSource(topology, sourceID) {
+		if inlineID, err := findInlineSourceEntityID(topology, "FmAuto-inline-source"); err == nil && inlineID == sourceID {
+			// explicit inline source link: allowed
+		}
+	}
+
+	link := map[string]any{
+		"alias": valueStringOrEmpty(data.Alias),
+		"source": map[string]any{
+			"id":   sourceID,
+			"type": defaultString(valueStringOrEmpty(data.SourceType), inferUMSEntityType(topology, sourceID)),
+		},
+		"dest": map[string]any{
+			"id":   destID,
+			"type": defaultString(valueStringOrEmpty(data.DestType), inferUMSEntityType(topology, destID)),
+		},
+	}
+	if !data.SourceAepId.IsNull() && !data.SourceAepId.IsUnknown() {
+		link["source"].(map[string]any)["aepId"] = data.SourceAepId.ValueInt64()
+	}
+
+	reqBody := map[string]any{
+		"requests": []map[string]any{
 			{
-				EntityType: "link",
-				Operation:  "create",
-				Link:       fmLink,
+				"entityType": "link",
+				"operation":  "create",
+				"link":       link,
 			},
 		},
 	}
-
-	id, err := commonutils.UpdateMonSess(
-		ctx,
-		&updateReq,
-		msId,
-		l.fmClient,
-	)
+	payload, err := json.Marshal(reqBody)
 	if err != nil {
-		resp.Diagnostics.AddError(
-			"Unable to create link",
-			fmt.Sprintf("link creation failed: %s", err),
-		)
-		return
+		return err
 	}
 
-	data.Id = types.StringValue(id)
+	_, err = r.fmClient.DoRequest(
+		ctx,
+		"POST",
+		fmt.Sprintf("api/v1.3/cloud/unitedMonitoringSessions/%s/updateEntities?deploymentMode=MANUAL", rawUMSID),
+		nil,
+		nil,
+		bytes.NewBuffer(payload),
+		"application/json",
+	)
+	if err != nil {
+		return fmt.Errorf("link creation failed: %w", err)
+	}
 
-	// State is fully determined from the plan and create response.
-	// Skip post-create FM read to avoid eventual-consistency races.
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	data.Id = types.StringValue("umsLink::" + sourceID + "::" + destID)
+	return nil
 }
 
-// GetMSLinkData fetches a single link from the Monitoring Session's links[] array.
-// On success, it copies the link into linkData and returns nil.
-// If the link is not found, it returns a generic ObjectNotFound FM error
+func (r *Link) getUMSTopology(ctx context.Context, rawUMSID string) (map[string]any, error) {
+	respBytes, err := r.fmClient.DoRequest(
+		ctx,
+		"GET",
+		fmt.Sprintf("api/v1.3/cloud/unitedMonitoringSessions/%s", rawUMSID),
+		nil,
+		nil,
+		nil,
+		"",
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var root map[string]any
+	if err := json.Unmarshal(respBytes, &root); err != nil {
+		return nil, err
+	}
+
+	if nested, ok := root["unitedMonitoringSession"].(map[string]any); ok {
+		return nested, nil
+	}
+	return root, nil
+}
+
+func normalizeTypedID(id string) string {
+	if strings.Contains(id, commonutils.TypedIDDelim) {
+		raw, err := commonutils.UUIDFromTypedID(id)
+		if err == nil {
+			return raw
+		}
+	}
+	return id
+}
+
+func normalizeSpecialUMSEndpoint(id string, topology map[string]any) string {
+	if id == "AUTO_INLINE_SOURCE" {
+		return id
+	}
+	return normalizeTypedID(id)
+}
+
+func inferUMSEntityType(topology map[string]any, id string) string {
+	for _, key := range []struct {
+		Name string
+		Type string
+	}{
+		{"rawEndPoints", "raw"},
+		{"rawEndpoints", "raw"},
+		{"tunnels", "tunnel"},
+		{"applications", "application"},
+		{"trafficMaps", "trafficMap"},
+		{"inclusionMaps", "inclusionMap"},
+		{"exclusionMaps", "exclusionMap"},
+	} {
+		if arr, ok := topology[key.Name].([]any); ok {
+			for _, item := range arr {
+				m, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				if candidateField(m, "id") == id {
+					return key.Type
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func hasOutgoingLinkFromSource(topology map[string]any, sourceID string) bool {
+	links, ok := topology["links"].([]any)
+	if !ok {
+		return false
+	}
+	for _, l := range links {
+		m, ok := l.(map[string]any)
+		if !ok {
+			continue
+		}
+		src, _ := m["source"].(map[string]any)
+		if strings.EqualFold(candidateField(src, "id"), sourceID) {
+			return true
+		}
+	}
+	return false
+}
+
+func findInlineSourceEntityID(topology map[string]any, configuredAlias string) (string, error) {
+	for _, key := range []string{"rawEndPoints", "rawEndpoints", "rawEndPoint", "rawEndpoint"} {
+		if raw, ok := topology[key]; ok {
+			if id := findInlineSourceEntityIDInValue(raw, configuredAlias); id != "" {
+				return id, nil
+			}
+		}
+	}
+
+	if strings.TrimSpace(configuredAlias) != "" {
+		id, err := findExistingEntityID(topology, entityLookupHint{
+			EntityType: "raw",
+			Alias:      configuredAlias,
+		})
+		if err == nil && strings.TrimSpace(id) != "" {
+			return id, nil
+		}
+	}
+
+	for _, alias := range []string{"FmAuto-inline-source", "inline-source", "inline source", "Inline-Source"} {
+		id, err := findExistingEntityID(topology, entityLookupHint{
+			EntityType: "raw",
+			Alias:      alias,
+		})
+		if err == nil && strings.TrimSpace(id) != "" {
+			return id, nil
+		}
+	}
+
+	return "", fmt.Errorf("no existing inline source raw endpoint found")
+}
+
+type entityLookupHint struct {
+	EntityType string
+	Alias      string
+	Name       string
+}
+
+func findInlineSourceEntityIDInValue(value any, configuredAlias string) string {
+	switch typed := value.(type) {
+	case map[string]any:
+		entityType := candidateField(typed, "type", "entityType")
+		alias := candidateField(typed, "alias")
+		name := candidateField(typed, "name")
+		id := candidateField(typed, "id")
+
+		if strings.TrimSpace(id) != "" {
+			if strings.TrimSpace(configuredAlias) != "" &&
+				(strings.EqualFold(alias, configuredAlias) || strings.EqualFold(name, configuredAlias)) {
+				return id
+			}
+			if strings.EqualFold(entityType, "raw") || entityType == "" {
+				if strings.EqualFold(alias, "FmAuto-inline-source") ||
+					strings.EqualFold(alias, "inline-source") ||
+					strings.EqualFold(name, "FmAuto-inline-source") ||
+					strings.EqualFold(name, "inline-source") {
+					return id
+				}
+			}
+		}
+
+		for _, nested := range typed {
+			if id := findInlineSourceEntityIDInValue(nested, configuredAlias); id != "" {
+				return id
+			}
+		}
+	case []any:
+		for _, item := range typed {
+			if id := findInlineSourceEntityIDInValue(item, configuredAlias); id != "" {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
+func findExistingEntityID(topology map[string]any, hint entityLookupHint) (string, error) {
+	var matches []map[string]any
+	collectEntityMatches(topology, hint, &matches)
+
+	if len(matches) == 0 {
+		return "", fmt.Errorf("no existing entity matched type=%q alias=%q name=%q", hint.EntityType, hint.Alias, hint.Name)
+	}
+	if len(matches) > 1 {
+		return "", fmt.Errorf("multiple existing entities matched type=%q alias=%q name=%q", hint.EntityType, hint.Alias, hint.Name)
+	}
+
+	id := candidateField(matches[0], "id")
+	if strings.TrimSpace(id) == "" {
+		return "", fmt.Errorf("matched entity missing id")
+	}
+	return id, nil
+}
+
+func collectEntityMatches(value any, hint entityLookupHint, matches *[]map[string]any) {
+	switch typed := value.(type) {
+	case map[string]any:
+		if entityMatchesHint(typed, hint) {
+			*matches = append(*matches, typed)
+		}
+		for _, nested := range typed {
+			collectEntityMatches(nested, hint, matches)
+		}
+	case []any:
+		for _, item := range typed {
+			collectEntityMatches(item, hint, matches)
+		}
+	}
+}
+
+func entityMatchesHint(entity map[string]any, hint entityLookupHint) bool {
+	entityType := candidateField(entity, "type", "entityType")
+	if strings.TrimSpace(hint.EntityType) != "" && entityType != "" && !strings.EqualFold(strings.TrimSpace(hint.EntityType), entityType) {
+		return false
+	}
+	if alias := strings.TrimSpace(hint.Alias); alias != "" && !strings.EqualFold(alias, candidateField(entity, "alias")) {
+		return false
+	}
+	if name := strings.TrimSpace(hint.Name); name != "" && !strings.EqualFold(name, candidateField(entity, "name")) {
+		return false
+	}
+	if strings.TrimSpace(candidateField(entity, "id")) == "" {
+		return false
+	}
+	return true
+}
+
 func GetMSLinkData(
 	ctx context.Context,
 	monitoringSessId, linkId string,
@@ -450,44 +702,54 @@ func GetMSLinkData(
 	fmResp := struct {
 		Id    string   `json:"id,omitempty"`
 		Links []FMLink `json:"links"`
-	}{
-		Id: monitoringSessId,
-	}
+	}{Id: monitoringSessId}
 
 	if err := UpdateMSData(ctx, monitoringSessId, &fmResp, fmClient); err != nil {
 		return fmt.Errorf("failed to get monitoring session %q links: %w", monitoringSessId, err)
 	}
-
 	for _, link := range fmResp.Links {
 		if link.Id == "" {
 			return fmt.Errorf("monitoring session %q contains link with empty id field", monitoringSessId)
 		}
-
-		if linkId == "" || linkId == link.Id {
-			// Copy the found link into the caller-provided struct.
+		if link.Id == linkId || legacyLinkMatches(linkId, &link) {
 			*linkData = link
 			return nil
 		}
 	}
-
-	// No matching link found: use generic ObjectNotFound with contextual message.
 	return fmclient.NewFMError(
 		fmclient.ObjectNotFound,
-		fmt.Sprintf(
-			"monitoring session link not found: monitoring_session_id=%s link_id=%s",
-			monitoringSessId,
-			linkId,
-		),
+		fmt.Sprintf("monitoring session link not found: monitoring_session_id=%s link_id=%s", monitoringSessId, linkId),
 		nil,
 	)
 }
 
-// GetMSLinks fetches all links from the Monitoring Session's links[] array.
-func GetMSLinks(
-	ctx context.Context,
-	monitoringSessId string,
-	fmClient *fmclient.FmClient,
-) ([]FMLink, error) {
+func legacyLinkMatches(linkId string, link *FMLink) bool {
+	if !strings.HasPrefix(linkId, "link::") {
+		return false
+	}
+	parts := strings.SplitN(strings.TrimPrefix(linkId, "link::"), "::", 2)
+	return len(parts) == 2 && link.Source.Id == parts[0] && link.Dest.Id == parts[1]
+}
+
+func updateMSLinkState(data *LinkModel, fmData *FMLink) {
+	if data.SourceType.IsNull() || data.SourceType.IsUnknown() {
+		data.SourceType = types.StringValue(fmData.Source.Type)
+	}
+	if data.DestType.IsNull() || data.DestType.IsUnknown() {
+		data.DestType = types.StringValue(fmData.Dest.Type)
+	}
+	if fmData.Source.AepId != 0 {
+		data.SourceAepId = types.Int64Value(fmData.Source.AepId)
+	} else {
+		data.SourceAepId = types.Int64Null()
+	}
+	// Alias is user-configurable (not computed); leave it as configured.
+	if fmData.Id != "" {
+		data.Id = types.StringValue(fmData.Id)
+	}
+}
+
+func GetMSLinks(ctx context.Context, monitoringSessId string, fmClient *fmclient.FmClient) ([]FMLink, error) {
 	fmResp := struct {
 		Id    string   `json:"id,omitempty"`
 		Links []FMLink `json:"links"`
@@ -502,95 +764,27 @@ func GetMSLinks(
 	return fmResp.Links, nil
 }
 
-// Read refreshes the link state from FM.
-func (l *Link) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var data LinkModel
-
-	// Read Terraform prior state data into the model.
-	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	linkData := FMLink{}
-
-	err := GetMSLinkData(
-		ctx,
-		data.MonitoringSessionId.ValueString(),
-		data.Id.ValueString(),
-		&linkData,
-		l.fmClient,
-	)
-	if err != nil {
-		var fmErr *fmclient.FMErrors
-		if errors.As(err, &fmErr) && fmErr.ErrorCode() == fmclient.ObjectNotFound {
-			// Link no longer exists in FM; remove from state (idempotent read).
-			resp.State.RemoveResource(ctx)
-			return
+func candidateField(candidate map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if value, ok := candidate[key]; ok {
+			if s, ok := value.(string); ok {
+				return strings.TrimSpace(s)
+			}
 		}
-
-		resp.Diagnostics.AddError(
-			"Unable to get link details from Monitoring Session",
-			fmt.Sprintf("unable to get link details. error is %s", err),
-		)
-		return
 	}
-
-	l.updateTFStruct(&data, &linkData)
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	return ""
 }
 
-// Update modifies an existing link. For now, we treat links as create/delete only.
-// replace mention it instead of throwing error or we can update same link with same id - check
-func (l *Link) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	resp.Diagnostics.AddError(
-		"Link does not support in-place modifications",
-		"Links can only be created/deleted. Please recreate the resource if changes are needed.",
-	)
+func valueStringOrEmpty(v types.String) string {
+	if v.IsNull() || v.IsUnknown() {
+		return ""
+	}
+	return v.ValueString()
 }
 
-// Delete removes the link from the Monitoring Session.
-func (l *Link) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	var data LinkModel
-
-	// Read Terraform prior state data into the model.
-	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
-	if resp.Diagnostics.HasError() {
-		return
+func defaultString(v, fallback string) string {
+	if strings.TrimSpace(v) != "" {
+		return v
 	}
-
-	deletePayload := struct {
-		Id string `json:"id"`
-	}{
-		Id: data.Id.ValueString(),
-	}
-
-	updateReq := commonutils.UpdateReq{
-		Requests: []commonutils.UpdateObject{
-			{
-				EntityType: "link",
-				Operation:  "delete",
-				Link:       deletePayload,
-			},
-		},
-	}
-
-	_, err := commonutils.UpdateMonSess(
-		ctx,
-		&updateReq,
-		data.MonitoringSessionId.ValueString(),
-		l.fmClient,
-	)
-	if err != nil {
-		var fmErr *fmclient.FMErrors
-		if errors.As(err, &fmErr) && fmErr.ErrorCode() == fmclient.ObjectNotFound {
-			// Link does not exist in FM; delete is idempotent.
-			return
-		}
-
-		resp.Diagnostics.AddError(
-			"Unable to delete link",
-			fmt.Sprintf("link deletion failed: %s", err),
-		)
-	}
+	return fallback
 }

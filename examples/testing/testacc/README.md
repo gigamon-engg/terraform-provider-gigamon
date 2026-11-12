@@ -41,6 +41,14 @@ Runs initial inline workflow resource tests:
 go test ./examples/testing/testacc -v -run 'TestAccUnifiedMonitoringSession_'
 ```
 
+### inline
+
+Runs initial inline workflow resource tests:
+
+```bash
+go test ./examples/testing/testacc -v -run 'TestAccUnifiedMonitoringSession_'
+```
+
 ### map-conditions
 
 Runs phase2 traffic map condition tests:

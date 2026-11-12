@@ -17,7 +17,9 @@
 package commonresources
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -845,96 +847,99 @@ func (s *Slicing) updateTFStruct(data *SlicingModel, fmData *FMSlicing) {
 func (s *Slicing) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var data SlicingModel
 
-	// Read Terraform plan data into the model
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
-
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	// Copy the TF Types over to regular GO types and get the content body
 	fmData := s.createFMStruct(&data)
-
-	updateReq := commonutils.UpdateReq{
-		Requests: []commonutils.UpdateObject{
-			{
-				EntityType:  "application",
-				Operation:   "create",
-				Application: fmData,
-			},
-		},
-	}
-
-	id, err := commonutils.UpdateMonSess(
-		ctx,
-		&updateReq,
-		data.MonitoringSessionId.ValueString(),
-		s.fmClient,
-	)
-	if err != nil {
-		resp.Diagnostics.AddError(
-			"Unable to create slicing app",
-			fmt.Sprintf("app creation failed: %s", err),
-		)
+	if isUMSAppScope(data.MonitoringSessionId.ValueString()) {
+		rawUMSID, err := commonutils.UUIDFromTypedID(data.MonitoringSessionId.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error parsing UMS ID", err.Error())
+			return
+		}
+		id, err := createUMSApplication(ctx, rawUMSID, "application", "create", fmData, s.fmClient)
+		if err != nil {
+			resp.Diagnostics.AddError("Unable to create slicing app", fmt.Sprintf("app creation failed: %s", err))
+			return
+		}
+		typedID, err := commonutils.MakeTypedID(commonutils.ModuleApp, commonutils.TypeSlicing, id)
+		if err != nil {
+			resp.Diagnostics.AddError("Error creating typed ID", err.Error())
+			return
+		}
+		data.Id = types.StringValue(typedID)
+		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 		return
 	}
 
-	typedID, err := commonutils.MakeTypedID(
-		commonutils.ModuleApp,
-		commonutils.TypeSlicing,
-		id,
-	)
+	updateReq := commonutils.UpdateReq{
+		Requests: []commonutils.UpdateObject{{
+			EntityType:  "application",
+			Operation:   "create",
+			Application: fmData,
+		}},
+	}
+
+	id, err := commonutils.UpdateMonSess(ctx, &updateReq, data.MonitoringSessionId.ValueString(), s.fmClient)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to create slicing app", fmt.Sprintf("app creation failed: %s", err))
+		return
+	}
+
+	typedID, err := commonutils.MakeTypedID(commonutils.ModuleApp, commonutils.TypeSlicing, id)
 	if err != nil {
 		return
 	}
 	data.Id = types.StringValue(typedID)
-
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
 func (s *Slicing) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var data SlicingModel
 
-	// Read Terraform prior state data into the model
 	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	slicingData := FMSlicing{}
-
 	rawID, err := commonutils.UUIDFromTypedID(data.Id.ValueString())
 	if err != nil {
 		return
 	}
 
-	err = GetMSAppData(
-		ctx,
-		data.MonitoringSessionId.ValueString(),
-		rawID,
-		"slicing",
-		"",
-		&slicingData,
-		s.fmClient,
-	)
-	if err != nil {
-		var fmErr *fmclient.FMErrors
-		tflog.Info(ctx, "Slicing app data read failed ******", nil)
-		if errors.As(err, &fmErr) {
-			if fmErr.ErrorCode() == fmclient.ObjectNotFound {
+	if isUMSAppScope(data.MonitoringSessionId.ValueString()) {
+		rawUMSID, err := commonutils.UUIDFromTypedID(data.MonitoringSessionId.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error parsing UMS ID", err.Error())
+			return
+		}
+		if err := getUMSApplicationData(ctx, rawUMSID, "slicing", rawID, &slicingData, s.fmClient); err != nil {
+			var fmErr *fmclient.FMErrors
+			if errors.As(err, &fmErr) && fmErr.ErrorCode() == fmclient.ObjectNotFound {
 				resp.State.RemoveResource(ctx)
 				return
 			}
+			resp.Diagnostics.AddError("Unable to Get Slicing App details", fmt.Sprintf("unable to get Slicing App details. error is %v", err))
+			return
 		}
-		tflog.Info(ctx, "Not a not found error Slicing app data read failed ******", nil)
-		resp.Diagnostics.AddError(
-			"Unable to Get Slicing App details",
-			fmt.Sprintf("unable to get Slicing App details. error is %v", err),
-		)
-		return
+	} else {
+		err = GetMSAppData(ctx, data.MonitoringSessionId.ValueString(), rawID, "slicing", "", &slicingData, s.fmClient)
+		if err != nil {
+			var fmErr *fmclient.FMErrors
+			tflog.Info(ctx, "Slicing app data read failed ******", nil)
+			if errors.As(err, &fmErr) && fmErr.ErrorCode() == fmclient.ObjectNotFound {
+				resp.State.RemoveResource(ctx)
+				return
+			}
+			tflog.Info(ctx, "Not a not found error Slicing app data read failed ******", nil)
+			resp.Diagnostics.AddError("Unable to Get Slicing App details", fmt.Sprintf("unable to get Slicing App details. error is %v", err))
+			return
+		}
 	}
 
-	// Save updated data into Terraform state
 	s.updateTFStruct(&data, &slicingData)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
@@ -942,58 +947,53 @@ func (s *Slicing) Read(ctx context.Context, req resource.ReadRequest, resp *reso
 func (s *Slicing) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var planData SlicingModel
 
-	// Read desired values from the plan
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &planData)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	// Copy the TF Types over to regular GO types and get the content body
 	fmData := s.createFMStruct(&planData)
-
 	rawID, err := commonutils.UUIDFromTypedID(planData.Id.ValueString())
 	if err != nil {
 		return
 	}
 	fmData.Id = rawID
 
-	updateReq := commonutils.UpdateReq{
-		Requests: []commonutils.UpdateObject{
-			{
-				EntityType:  "application",
-				Operation:   "update",
-				Application: fmData,
-			},
-		},
-	}
-
-	_, err = commonutils.UpdateMonSess(
-		ctx,
-		&updateReq,
-		planData.MonitoringSessionId.ValueString(),
-		s.fmClient,
-	)
-	if err != nil {
-		resp.Diagnostics.AddError(
-			"Unable to update slicing app",
-			fmt.Sprintf("app update failed: %s", err),
-		)
+	if isUMSAppScope(planData.MonitoringSessionId.ValueString()) {
+		rawUMSID, err := commonutils.UUIDFromTypedID(planData.MonitoringSessionId.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error parsing UMS ID", err.Error())
+			return
+		}
+		if err := updateUMSApplication(ctx, rawUMSID, "application", "update", fmData, s.fmClient); err != nil {
+			resp.Diagnostics.AddError("Unable to update slicing app", fmt.Sprintf("app update failed: %s", err))
+			return
+		}
+		s.updateTFStruct(&planData, fmData)
+		resp.Diagnostics.Append(resp.State.Set(ctx, &planData)...)
 		return
 	}
 
-	// Let FM override computed/FM-owned fields (protocol, offset, id)
-	s.updateTFStruct(&planData, fmData)
+	updateReq := commonutils.UpdateReq{Requests: []commonutils.UpdateObject{{
+		EntityType:  "application",
+		Operation:   "update",
+		Application: fmData,
+	}}}
 
-	// Final state = plan + FM-owned overrides
+	_, err = commonutils.UpdateMonSess(ctx, &updateReq, planData.MonitoringSessionId.ValueString(), s.fmClient)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to update slicing app", fmt.Sprintf("app update failed: %s", err))
+		return
+	}
+
+	s.updateTFStruct(&planData, fmData)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &planData)...)
 }
 
 func (s *Slicing) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var data SlicingModel
 
-	// Read Terraform prior state data into the model
 	resp.Diagnostics.Append(req.State.Get(ctx, &data)...)
-
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -1003,30 +1003,27 @@ func (s *Slicing) Delete(ctx context.Context, req resource.DeleteRequest, resp *
 		return
 	}
 
-	updateReq := commonutils.UpdateReq{
-		Requests: []commonutils.UpdateObject{
-			{
-				EntityType: "application",
-				Operation:  "delete",
-				Application: FMSlicing{
-					Id:   rawID,
-					Name: "Application",
-				},
-			},
-		},
+	if isUMSAppScope(data.MonitoringSessionId.ValueString()) {
+		rawUMSID, err := commonutils.UUIDFromTypedID(data.MonitoringSessionId.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error parsing UMS ID", err.Error())
+			return
+		}
+		if err := deleteUMSApplication(ctx, rawUMSID, "application", "slicing", rawID, s.fmClient); err != nil {
+			resp.Diagnostics.AddError("Unable to delete slicing app", fmt.Sprintf("app deletion failed: %s", err))
+		}
+		return
 	}
 
-	_, err = commonutils.UpdateMonSess(
-		ctx,
-		&updateReq,
-		data.MonitoringSessionId.ValueString(),
-		s.fmClient,
-	)
+	updateReq := commonutils.UpdateReq{Requests: []commonutils.UpdateObject{{
+		EntityType: "application",
+		Operation:  "delete",
+		Application: FMSlicing{Id: rawID, Name: "Application"},
+	}}}
+
+	_, err = commonutils.UpdateMonSess(ctx, &updateReq, data.MonitoringSessionId.ValueString(), s.fmClient)
 	if err != nil {
-		resp.Diagnostics.AddError(
-			"Unable to delete slicing app",
-			fmt.Sprintf("app deeltion failed: %s", err),
-		)
+		resp.Diagnostics.AddError("Unable to delete slicing app", fmt.Sprintf("app deeltion failed: %s", err))
 	}
 }
 
@@ -1101,52 +1098,149 @@ func (d *Dedup) updateTFStruct(data *DedupModel, fmData *FMDedup) {
 	}
 }
 
+func isUMSAppScope(sessionID string) bool {
+	if strings.TrimSpace(sessionID) == "" {
+		return false
+	}
+	mod, err := commonutils.ModuleFromTypedID(sessionID)
+	if err != nil {
+		return false
+	}
+	return mod == commonutils.ModuleUnifiedMonitoringSess
+}
+
+func createUMSApplication(ctx context.Context, umsID, entityType, operation string, appData any, client *fmclient.FmClient) (string, error) {
+	body, err := json.Marshal(map[string]any{
+		"requests": []map[string]any{{
+			"entityType":  entityType,
+			"operation":   operation,
+			"application": appData,
+		}},
+	})
+	if err != nil {
+		return "", err
+	}
+	respBytes, err := client.DoRequest(ctx, "POST", fmt.Sprintf("api/v1.3/cloud/unitedMonitoringSessions/%s/updateEntities?deploymentMode=MANUAL", umsID), nil, nil, bytes.NewBuffer(body), "application/json")
+	if err != nil {
+		return "", err
+	}
+	return extractOperationResponseIDLocal(respBytes)
+}
+
+func updateUMSApplication(ctx context.Context, umsID, entityType, operation string, appData any, client *fmclient.FmClient) error {
+	body, err := json.Marshal(map[string]any{
+		"requests": []map[string]any{{
+			"entityType":  entityType,
+			"operation":   operation,
+			"application": appData,
+		}},
+	})
+	if err != nil {
+		return err
+	}
+	_, err = client.DoRequest(ctx, "POST", fmt.Sprintf("api/v1.3/cloud/unitedMonitoringSessions/%s/updateEntities?deploymentMode=MANUAL", umsID), nil, nil, bytes.NewBuffer(body), "application/json")
+	return err
+}
+
+func deleteUMSApplication(ctx context.Context, umsID, entityType, appName, rawID string, client *fmclient.FmClient) error {
+	body, err := json.Marshal(map[string]any{
+		"requests": []map[string]any{{
+			"entityType": entityType,
+			"operation":  "delete",
+			"application": map[string]any{
+				"id":   rawID,
+				"name": appName,
+			},
+		}},
+	})
+	if err != nil {
+		return err
+	}
+	_, err = client.DoRequest(ctx, "POST", fmt.Sprintf("api/v1.3/cloud/unitedMonitoringSessions/%s/updateEntities?deploymentMode=MANUAL", umsID), nil, nil, bytes.NewBuffer(body), "application/json")
+	return err
+}
+
+func getUMSApplicationData(ctx context.Context, umsID string, appName string, rawID string, appData any, client *fmclient.FmClient) error {
+	respBytes, err := client.DoRequest(ctx, "GET", fmt.Sprintf("api/v1.3/cloud/unitedMonitoringSessions/%s", umsID), nil, nil, nil, "")
+	if err != nil {
+		return err
+	}
+	var root map[string]any
+	if err := json.Unmarshal(respBytes, &root); err != nil {
+		return err
+	}
+	ums, _ := root["unitedMonitoringSession"].(map[string]any)
+	apps, _ := ums["applications"].([]any)
+	for _, item := range apps {
+		app, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if strings.TrimSpace(getString(app, "name")) == "" || !strings.EqualFold(getString(app, "name"), appName) {
+			continue
+		}
+		if rawID != "" && !strings.EqualFold(getString(app, "id"), rawID) {
+			continue
+		}
+		b, err := json.Marshal(app)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(b, appData)
+	}
+	return fmclient.NewFMError(fmclient.ObjectNotFound, fmt.Sprintf("%s application not found in unified monitoring session", appName), nil)
+}
+
 // Create call for new Dedup App Instance
 func (d *Dedup) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var data DedupModel
 
-	// Read Terraform plan data into the model
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	fmData := d.createFMStruct(&data)
-
-	updateReq := commonutils.UpdateReq{
-		Requests: []commonutils.UpdateObject{
-			{
-				EntityType:  "application",
-				Operation:   "create",
-				Application: fmData,
-			},
-		},
-	}
-
-	id, err := commonutils.UpdateMonSess(
-		ctx,
-		&updateReq,
-		data.MonitoringSessionId.ValueString(),
-		d.fmClient,
-	)
-	if err != nil {
-		resp.Diagnostics.AddError(
-			"Unable to create dedup app",
-			fmt.Sprintf("app creation failed: %s", err),
-		)
+	if isUMSAppScope(data.MonitoringSessionId.ValueString()) {
+		rawUMSID, err := commonutils.UUIDFromTypedID(data.MonitoringSessionId.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error parsing UMS ID", err.Error())
+			return
+		}
+		id, err := createUMSApplication(ctx, rawUMSID, "application", "create", fmData, d.fmClient)
+		if err != nil {
+			resp.Diagnostics.AddError("Unable to create dedup app", fmt.Sprintf("app creation failed: %s", err))
+			return
+		}
+		typedID, err := commonutils.MakeTypedID(commonutils.ModuleApp, commonutils.TypeDedup, id)
+		if err != nil {
+			resp.Diagnostics.AddError("Error creating typed ID", err.Error())
+			return
+		}
+		data.Id = types.StringValue(typedID)
+		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 		return
 	}
 
-	typedID, err := commonutils.MakeTypedID(
-		commonutils.ModuleApp,
-		commonutils.TypeDedup,
-		id,
-	)
+	updateReq := commonutils.UpdateReq{
+		Requests: []commonutils.UpdateObject{{
+			EntityType:  "application",
+			Operation:   "create",
+			Application: fmData,
+		}},
+	}
+
+	id, err := commonutils.UpdateMonSess(ctx, &updateReq, data.MonitoringSessionId.ValueString(), d.fmClient)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to create dedup app", fmt.Sprintf("app creation failed: %s", err))
+		return
+	}
+
+	typedID, err := commonutils.MakeTypedID(commonutils.ModuleApp, commonutils.TypeDedup, id)
 	if err != nil {
 		return
 	}
 	data.Id = types.StringValue(typedID)
-
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
@@ -1159,38 +1253,38 @@ func (d *Dedup) Read(ctx context.Context, req resource.ReadRequest, resp *resour
 	}
 
 	dedupData := FMDedup{}
-
 	rawID, err := commonutils.UUIDFromTypedID(data.Id.ValueString())
 	if err != nil {
 		return
 	}
 
-	err = GetMSAppData(
-		ctx,
-		data.MonitoringSessionId.ValueString(),
-		rawID,
-		"dedup",
-		"",
-		&dedupData,
-		d.fmClient,
-	)
-	if err != nil {
-		var fmErr *fmclient.FMErrors
-		tflog.Info(ctx, "**** Dedup app data read failed ******", nil)
-		if errors.As(err, &fmErr) {
-			if fmErr.ErrorCode() == fmclient.ObjectNotFound {
+	if isUMSAppScope(data.MonitoringSessionId.ValueString()) {
+		rawUMSID, err := commonutils.UUIDFromTypedID(data.MonitoringSessionId.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error parsing UMS ID", err.Error())
+			return
+		}
+		if err := getUMSApplicationData(ctx, rawUMSID, "dedup", rawID, &dedupData, d.fmClient); err != nil {
+			var fmErr *fmclient.FMErrors
+			if errors.As(err, &fmErr) && fmErr.ErrorCode() == fmclient.ObjectNotFound {
 				resp.State.RemoveResource(ctx)
 				return
 			}
+			resp.Diagnostics.AddError("Unable to Get Dedup App details", fmt.Sprintf("unable to get Dedup App details. error is %v", err))
+			return
 		}
-		tflog.Info(ctx, "*** Not a not found error dedup app data read failed ******", nil)
-		resp.Diagnostics.AddError(
-			"Unable to Get Dedup App details",
-			fmt.Sprintf("unable to get Dedup App details. error is %v", err),
-		)
-		return
+	} else {
+		err = GetMSAppData(ctx, data.MonitoringSessionId.ValueString(), rawID, "dedup", "", &dedupData, d.fmClient)
+		if err != nil {
+			var fmErr *fmclient.FMErrors
+			if errors.As(err, &fmErr) && fmErr.ErrorCode() == fmclient.ObjectNotFound {
+				resp.State.RemoveResource(ctx)
+				return
+			}
+			resp.Diagnostics.AddError("Unable to Get Dedup App details", fmt.Sprintf("unable to get Dedup App details. error is %v", err))
+			return
+		}
 	}
-	tflog.Info(ctx, "**** Dedup app data read SUCCESS ******", nil)
 
 	d.updateTFStruct(&data, &dedupData)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
@@ -1205,41 +1299,40 @@ func (d *Dedup) Update(ctx context.Context, req resource.UpdateRequest, resp *re
 	}
 
 	fmData := d.createFMStruct(&planData)
-
 	rawID, err := commonutils.UUIDFromTypedID(planData.Id.ValueString())
 	if err != nil {
 		return
 	}
 	fmData.Id = rawID
 
-	updateReq := commonutils.UpdateReq{
-		Requests: []commonutils.UpdateObject{
-			{
-				EntityType:  "application",
-				Operation:   "update",
-				Application: fmData,
-			},
-		},
-	}
-
-	_, err = commonutils.UpdateMonSess(
-		ctx,
-		&updateReq,
-		planData.MonitoringSessionId.ValueString(),
-		d.fmClient,
-	)
-	if err != nil {
-		resp.Diagnostics.AddError(
-			"Unable to update dedup app",
-			fmt.Sprintf("app update failed: %s", err),
-		)
+	if isUMSAppScope(planData.MonitoringSessionId.ValueString()) {
+		rawUMSID, err := commonutils.UUIDFromTypedID(planData.MonitoringSessionId.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error parsing UMS ID", err.Error())
+			return
+		}
+		if err := updateUMSApplication(ctx, rawUMSID, "application", "update", fmData, d.fmClient); err != nil {
+			resp.Diagnostics.AddError("Unable to update dedup app", fmt.Sprintf("app update failed: %s", err))
+			return
+		}
+		d.updateTFStruct(&planData, fmData)
+		resp.Diagnostics.Append(resp.State.Set(ctx, &planData)...)
 		return
 	}
 
-	// Overlay FM-owned fields (id, description normalization)
-	d.updateTFStruct(&planData, fmData)
+	updateReq := commonutils.UpdateReq{Requests: []commonutils.UpdateObject{{
+		EntityType:  "application",
+		Operation:   "update",
+		Application: fmData,
+	}}}
 
-	// Final state = plan + FM overrides
+	_, err = commonutils.UpdateMonSess(ctx, &updateReq, planData.MonitoringSessionId.ValueString(), d.fmClient)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to update dedup app", fmt.Sprintf("app update failed: %s", err))
+		return
+	}
+
+	d.updateTFStruct(&planData, fmData)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &planData)...)
 }
 
@@ -1256,30 +1349,27 @@ func (d *Dedup) Delete(ctx context.Context, req resource.DeleteRequest, resp *re
 		return
 	}
 
-	updateReq := commonutils.UpdateReq{
-		Requests: []commonutils.UpdateObject{
-			{
-				EntityType: "application",
-				Operation:  "delete",
-				Application: FMDedup{
-					Id:   rawID,
-					Name: "Application",
-				},
-			},
-		},
+	if isUMSAppScope(data.MonitoringSessionId.ValueString()) {
+		rawUMSID, err := commonutils.UUIDFromTypedID(data.MonitoringSessionId.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error parsing UMS ID", err.Error())
+			return
+		}
+		if err := deleteUMSApplication(ctx, rawUMSID, "application", "dedup", rawID, d.fmClient); err != nil {
+			resp.Diagnostics.AddError("Unable to delete dedup app", fmt.Sprintf("app deletion failed: %s", err))
+		}
+		return
 	}
 
-	_, err = commonutils.UpdateMonSess(
-		ctx,
-		&updateReq,
-		data.MonitoringSessionId.ValueString(),
-		d.fmClient,
-	)
+	updateReq := commonutils.UpdateReq{Requests: []commonutils.UpdateObject{{
+		EntityType:  "application",
+		Operation:   "delete",
+		Application: FMDedup{Id: rawID, Name: "Application"},
+	}}}
+
+	_, err = commonutils.UpdateMonSess(ctx, &updateReq, data.MonitoringSessionId.ValueString(), d.fmClient)
 	if err != nil {
-		resp.Diagnostics.AddError(
-			"Unable to delete dedup app",
-			fmt.Sprintf("app deletion failed: %s", err),
-		)
+		resp.Diagnostics.AddError("Unable to delete dedup app", fmt.Sprintf("app deletion failed: %s", err))
 	}
 }
 
@@ -1445,7 +1535,6 @@ func (m *Masking) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest
 func (m *Masking) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var data MaskingModel
 
-	// Read Terraform plan data into the model
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -1453,49 +1542,49 @@ func (m *Masking) Create(ctx context.Context, req resource.CreateRequest, resp *
 
 	err := m.validateParams(&data)
 	if err != nil {
-		resp.Diagnostics.AddError(
-			"Invalid parameters specified",
-			fmt.Sprintf("Invalid parameters for masking app: %s", err),
-		)
+		resp.Diagnostics.AddError("Invalid parameters specified", fmt.Sprintf("Invalid parameters for masking app: %s", err))
 		return
 	}
 
 	fmData := m.createFMStruct(&data)
-
-	updateReq := commonutils.UpdateReq{
-		Requests: []commonutils.UpdateObject{
-			{
-				EntityType:  "application",
-				Operation:   "create",
-				Application: fmData,
-			},
-		},
-	}
-
-	id, err := commonutils.UpdateMonSess(
-		ctx,
-		&updateReq,
-		data.MonitoringSessionId.ValueString(),
-		m.fmClient,
-	)
-	if err != nil {
-		resp.Diagnostics.AddError(
-			"Unable to create masking app",
-			fmt.Sprintf("app creation failed: %s", err),
-		)
+	if isUMSAppScope(data.MonitoringSessionId.ValueString()) {
+		rawUMSID, err := commonutils.UUIDFromTypedID(data.MonitoringSessionId.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error parsing UMS ID", err.Error())
+			return
+		}
+		id, err := createUMSApplication(ctx, rawUMSID, "application", "create", fmData, m.fmClient)
+		if err != nil {
+			resp.Diagnostics.AddError("Unable to create masking app", fmt.Sprintf("app creation failed: %s", err))
+			return
+		}
+		typedID, err := commonutils.MakeTypedID(commonutils.ModuleApp, commonutils.TypeMasking, id)
+		if err != nil {
+			resp.Diagnostics.AddError("Error creating typed ID", err.Error())
+			return
+		}
+		data.Id = types.StringValue(typedID)
+		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 		return
 	}
 
-	typedID, err := commonutils.MakeTypedID(
-		commonutils.ModuleApp,
-		commonutils.TypeMasking,
-		id,
-	)
+	updateReq := commonutils.UpdateReq{Requests: []commonutils.UpdateObject{{
+		EntityType:  "application",
+		Operation:   "create",
+		Application: fmData,
+	}}}
+
+	id, err := commonutils.UpdateMonSess(ctx, &updateReq, data.MonitoringSessionId.ValueString(), m.fmClient)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to create masking app", fmt.Sprintf("app creation failed: %s", err))
+		return
+	}
+
+	typedID, err := commonutils.MakeTypedID(commonutils.ModuleApp, commonutils.TypeMasking, id)
 	if err != nil {
 		return
 	}
 	data.Id = types.StringValue(typedID)
-
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
@@ -1508,34 +1597,37 @@ func (m *Masking) Read(ctx context.Context, req resource.ReadRequest, resp *reso
 	}
 
 	maskingData := FMMasking{}
-
 	rawID, err := commonutils.UUIDFromTypedID(data.Id.ValueString())
 	if err != nil {
 		return
 	}
 
-	err = GetMSAppData(
-		ctx,
-		data.MonitoringSessionId.ValueString(),
-		rawID,
-		"masking",
-		"",
-		&maskingData,
-		m.fmClient,
-	)
-	if err != nil {
-		var fmErr *fmclient.FMErrors
-		if errors.As(err, &fmErr) {
-			if fmErr.ErrorCode() == fmclient.ObjectNotFound {
+	if isUMSAppScope(data.MonitoringSessionId.ValueString()) {
+		rawUMSID, err := commonutils.UUIDFromTypedID(data.MonitoringSessionId.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error parsing UMS ID", err.Error())
+			return
+		}
+		if err := getUMSApplicationData(ctx, rawUMSID, "masking", rawID, &maskingData, m.fmClient); err != nil {
+			var fmErr *fmclient.FMErrors
+			if errors.As(err, &fmErr) && fmErr.ErrorCode() == fmclient.ObjectNotFound {
 				resp.State.RemoveResource(ctx)
 				return
 			}
+			resp.Diagnostics.AddError("Unable to Get Masking App details", fmt.Sprintf("unable to get Masking App details. error is %v", err))
+			return
 		}
-		resp.Diagnostics.AddError(
-			"Unable to Get Masking App details",
-			fmt.Sprintf("unable to get Masking App details. error is %v", err),
-		)
-		return
+	} else {
+		err = GetMSAppData(ctx, data.MonitoringSessionId.ValueString(), rawID, "masking", "", &maskingData, m.fmClient)
+		if err != nil {
+			var fmErr *fmclient.FMErrors
+			if errors.As(err, &fmErr) && fmErr.ErrorCode() == fmclient.ObjectNotFound {
+				resp.State.RemoveResource(ctx)
+				return
+			}
+			resp.Diagnostics.AddError("Unable to Get Masking App details", fmt.Sprintf("unable to get Masking App details. error is %v", err))
+			return
+		}
 	}
 
 	m.updateTFStruct(&data, &maskingData)
@@ -1552,49 +1644,44 @@ func (m *Masking) Update(ctx context.Context, req resource.UpdateRequest, resp *
 
 	err := m.validateParams(&planData)
 	if err != nil {
-		resp.Diagnostics.AddError(
-			"Unable to update masking app",
-			fmt.Sprintf("app update failed: %s", err),
-		)
+		resp.Diagnostics.AddError("Unable to update masking app", fmt.Sprintf("app update failed: %s", err))
 		return
 	}
 
 	fmData := m.createFMStruct(&planData)
-
 	rawID, err := commonutils.UUIDFromTypedID(planData.Id.ValueString())
 	if err != nil {
 		return
 	}
 	fmData.Id = rawID
 
-	updateReq := commonutils.UpdateReq{
-		Requests: []commonutils.UpdateObject{
-			{
-				EntityType:  "application",
-				Operation:   "update",
-				Application: fmData,
-			},
-		},
-	}
-
-	_, err = commonutils.UpdateMonSess(
-		ctx,
-		&updateReq,
-		planData.MonitoringSessionId.ValueString(),
-		m.fmClient,
-	)
-	if err != nil {
-		resp.Diagnostics.AddError(
-			"Unable to update masking app",
-			fmt.Sprintf("app update failed: %s", err),
-		)
+	if isUMSAppScope(planData.MonitoringSessionId.ValueString()) {
+		rawUMSID, err := commonutils.UUIDFromTypedID(planData.MonitoringSessionId.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error parsing UMS ID", err.Error())
+			return
+		}
+		if err := updateUMSApplication(ctx, rawUMSID, "application", "update", fmData, m.fmClient); err != nil {
+			resp.Diagnostics.AddError("Unable to update masking app", fmt.Sprintf("app update failed: %s", err))
+			return
+		}
+		m.updateTFStruct(&planData, fmData)
+		resp.Diagnostics.Append(resp.State.Set(ctx, &planData)...)
 		return
 	}
 
-	// Let FM override computed/FM-owned fields
-	m.updateTFStruct(&planData, fmData)
+	updateReq := commonutils.UpdateReq{Requests: []commonutils.UpdateObject{{
+		EntityType:  "application",
+		Operation:   "update",
+		Application: fmData,
+	}}}
+	_, err = commonutils.UpdateMonSess(ctx, &updateReq, planData.MonitoringSessionId.ValueString(), m.fmClient)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to update masking app", fmt.Sprintf("app update failed: %s", err))
+		return
+	}
 
-	// Final state = plan + FM-owned overrides
+	m.updateTFStruct(&planData, fmData)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &planData)...)
 }
 
@@ -1611,30 +1698,27 @@ func (m *Masking) Delete(ctx context.Context, req resource.DeleteRequest, resp *
 		return
 	}
 
-	updateReq := commonutils.UpdateReq{
-		Requests: []commonutils.UpdateObject{
-			{
-				EntityType: "application",
-				Operation:  "delete",
-				Application: FMMasking{
-					Id:   rawID,
-					Name: "Application",
-				},
-			},
-		},
+	if isUMSAppScope(data.MonitoringSessionId.ValueString()) {
+		rawUMSID, err := commonutils.UUIDFromTypedID(data.MonitoringSessionId.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error parsing UMS ID", err.Error())
+			return
+		}
+		if err := deleteUMSApplication(ctx, rawUMSID, "application", "masking", rawID, m.fmClient); err != nil {
+			resp.Diagnostics.AddError("Unable to delete masking app", fmt.Sprintf("app deletion failed: %s", err))
+		}
+		return
 	}
 
-	_, err = commonutils.UpdateMonSess(
-		ctx,
-		&updateReq,
-		data.MonitoringSessionId.ValueString(),
-		m.fmClient,
-	)
+	updateReq := commonutils.UpdateReq{Requests: []commonutils.UpdateObject{{
+		EntityType:  "application",
+		Operation:   "delete",
+		Application: FMMasking{Id: rawID, Name: "Application"},
+	}}}
+
+	_, err = commonutils.UpdateMonSess(ctx, &updateReq, data.MonitoringSessionId.ValueString(), m.fmClient)
 	if err != nil {
-		resp.Diagnostics.AddError(
-			"Unable to delete masking app",
-			fmt.Sprintf("app deletion failed: %s", err),
-		)
+		resp.Diagnostics.AddError("Unable to delete masking app", fmt.Sprintf("app deletion failed: %s", err))
 	}
 }
 
@@ -2702,12 +2786,11 @@ func (lb *LoadBalancing) validateGroupRemovals(
 		return err
 	}
 	for _, lnk := range links {
-		// IMPORTANT CHANGE: compare against rawLbID instead of typed ID
 		if lnk.Source.Id != rawLbID {
 			continue
 		}
 		aep := lnk.Source.AepId
-		if _, isRemoved := removed[aep]; isRemoved {
+		if _, isRemoved := removed[int32(aep)]; isRemoved {
 			return fmt.Errorf(
 				"Group with aep_id=%d is still used as source_aep_id by link %q. "+
 					"Delete or update that link before removing this group.",

@@ -31,7 +31,7 @@ The `gigamon_vseries_interfaces` data source discovers **all vSeries nodes under
 - Interface name ↔ MAC
 - MAC ↔ interface name
 
-It works across platforms (for example **ThirdPartyOrchestrated**, **VMware ESXi**) by decoding the typed `conn_id` and calling the appropriate FM REST endpoint, then normalizing the response.
+It supports **AWS**, **ThirdPartyOrchestrated (anyCloud)**, and **VMware ESXi** by decoding the typed `connection_id` and calling the appropriate FM REST endpoint, then normalizing the response.
 
 ---
 
@@ -42,7 +42,7 @@ It works across platforms (for example **ThirdPartyOrchestrated**, **VMware ESXi
 ```hcl
 data "gigamon_vseries_interfaces" "vsn" {
   # Typed Fabric connection ID (e.g. connection::anyCloud::<uuid>)
-  conn_id = gigamon_connection.acme.id
+    connection_id = gigamon_connection.acme.id
 }
 
 output "vseries_nodes" {
@@ -91,9 +91,10 @@ You can then feed `local.vseries_node_ids` into `gigamon_endpoint_iface_mapping.
 
 ### Required
 
-- `conn_id` (String)  
+- `connection_id` (String)  
     - **Typed Fabric connection ID** whose vSeries nodes you want to inspect.  
     - Must be a valid FM connection typed ID, for example:  
+        - `connection::aws::<uuid>`  
         - `connection::anyCloud::<uuid>`  
         - `connection::vmwareEsxi::<uuid>`  
     - Typically comes from a connection resource in this provider (for example `gigamon_connection.<name>.id`).  
@@ -112,7 +113,7 @@ You can then feed `local.vseries_node_ids` into `gigamon_endpoint_iface_mapping.
     - `mgmt_ip` (String)  
         vSeries node management IP address.
     - `platform` (String)  
-        vSeries node platform (for example `anyCloud`, `vmwareEsxi`).
+        vSeries node platform (`aws`, `anyCloud`, or `vmwareEsxi`).
     - `interface_name_to_ipv4` (Map of List[String])  
         - Key: interface name (for example `ens162`).  
         - Value: list of IPv4 addresses configured on that interface for this node.  
@@ -135,19 +136,20 @@ You can then feed `local.vseries_node_ids` into `gigamon_endpoint_iface_mapping.
         - Key: MAC address.  
         - Value: interface name with that MAC.
 
-If FM returns **no vSeries nodes** for `conn_id`, `nodes` is still present but is an **empty map**.
+If FM returns **no vSeries nodes** for `connection_id`, `nodes` is still present but is an **empty map**.
 
 ---
 
 ## Behavior
 
 - The data source:
-    - Parses the typed `conn_id` to determine the platform (for example `anyCloud`, `vmwareEsxi`).  
+    - Parses the typed `connection_id` to determine the platform (`aws`, `anyCloud`, or `vmwareEsxi`).  
+    - For AWS, calls `/api/v1.3/cloud/aws/fabricDeployment/vseriesNodes`.  
     - Calls the corresponding FM vSeries‑nodes API with `connId=<uuid>` as a query parameter.  
     - Normalizes the FM response into a list of nodes and their interfaces.  
     - Builds the various per‑node maps (IP ↔ interface, interface ↔ MAC, etc.) before returning them to Terraform.
 
-- If `conn_id` cannot be parsed as a typed connection ID, or FM returns an error, the data source fails with diagnostics.
+- If `connection_id` cannot be parsed as a typed connection ID, or FM returns an error, the data source fails with diagnostics.
 
 ---
 
@@ -172,7 +174,7 @@ Under the hood it drives FM’s **Monitoring Session endpoint‑iface mapping** 
 ```hcl
 # Discover vSeries interfaces for a connection
 data "gigamon_vseries_interfaces" "vsn" {
-  conn_id = gigamon_connection.acme.id
+    connection_id = gigamon_connection.acme.id
 }
 
 # Create a raw endpoint in the same Monitoring Session
@@ -207,7 +209,7 @@ Configure the same **interface ↔ endpoint** mappings on **all vSeries nodes** 
 
 ```hcl
 data "gigamon_vseries_interfaces" "vsn" {
-  conn_id = gigamon_connection.acme.id
+    connection_id = gigamon_connection.acme.id
 }
 
 # One REP per interface we care about

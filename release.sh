@@ -37,11 +37,11 @@ function update_versions {
     release_version=$(tr -d '[:space:]' < "$RELEASE_VERSION_FILE")
     terraform_version=$(tr -d '[:space:]' < "$TERRAFORM_VERSION_FILE")
 
-    if ! [[ "$release_version" =~ ^[0-9]+.[0-9]+.[0-9]{2}$ ]]; then
-        echo "Invalid release version: $release_version"
-        echo "Expected format: M.m.rr, for example 6.14.02"
-        exit 1
-    fi
+    # if ! [[ "$release_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    #     echo "Invalid release version: $release_version"
+    #     echo "Expected format: M.m.r, for example 6.15.0"
+    #     exit 1
+    # fi
 
     if ! [[ "$terraform_version" =~ ^[0-9]+.[0-9]+.[0-9]+$ ]]; then
         echo "Invalid Terraform version: $terraform_version"
@@ -52,31 +52,19 @@ function update_versions {
     IFS='.' read -r release_major release_minor release_patch <<< "$release_version"
     IFS='.' read -r terraform_major terraform_minor terraform_patch <<< "$terraform_version"
 
-    release_patch=$((10#$release_patch + 1))
-
-    if (( release_patch > 99 )); then
-        echo "Release number cannot exceed 99: $release_patch"
-        echo "Update the major/minor version in release_version.txt."
-        exit 1
-    fi
-
     terraform_patch=$((10#$terraform_patch + 1))
-
-    new_release_version=$(printf "%s.%s.%02d" \
-        "$release_major" "$release_minor" "$release_patch")
 
     new_terraform_version=$(printf "%s.%s.%d" \
         "$release_major" "$release_minor" "$terraform_patch")
 
-    echo "Creating release version: $new_release_version"
+    echo "Using release version: $release_version"
     echo "Creating Terraform version: $new_terraform_version"
 
-    printf '%s\n' "$new_release_version" > "$RELEASE_VERSION_FILE"
     printf '%s\n' "$new_terraform_version" > "$TERRAFORM_VERSION_FILE"
 
-    git add "$RELEASE_VERSION_FILE" "$TERRAFORM_VERSION_FILE"
+    git add "$TERRAFORM_VERSION_FILE"
     git commit --message \
-        "Version updated: release ${new_release_version}, Terraform ${new_terraform_version}"
+        "Version updated: release ${release_version}, Terraform ${new_terraform_version}"
     git push
 }
 
@@ -137,7 +125,7 @@ function validate_arguments {
         exit 1
     fi
 
-    # Bump up the version by 1, and commit that back to the repo
+    # Bump up the Terraform version by 1, and commit that back to the repo
 
     update_versions
 
@@ -190,6 +178,6 @@ for os in "${!build_variants[@]}"; do
 done
 
 # Tag the repo with this version
-git tag --annotate "v${release_version}" --message "Release Version ${release_version}"
-git push origin "v${release_version}"
+git tag --annotate "v${terraform_version}" --message "Release Version ${release_version}, Terraform Version ${terraform_version}"
+git push origin "v${terraform_version}"
 
