@@ -1,6 +1,6 @@
 module terraform-provider-gigamon
 
-go 1.26.2
+go 1.27.3
 
 require github.com/hashicorp/terraform-plugin-framework v1.19.0
 

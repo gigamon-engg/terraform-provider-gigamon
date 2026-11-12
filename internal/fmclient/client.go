@@ -295,20 +295,20 @@ func (c *FmClient) RetryRequest(
 //
 //	The function returns the body of the response (if any, otherwis is null), and an error in
 //	case the request could not be completed
-func (c *FmClient) DoRequest(
-	ctx context.Context, // User provided context to cancel if user aborts the run
-	method string, // Method to invoke
-	path string, // The path of the URL, the host/port is added to this
-	params map[string]string, // URL parameters to be added
-	headers map[string]string, // headers to be added to the request
-	body io.Reader, // The body that is to be sent, should be nil (no content) or body content
-	contentType string, // Content Type that is being sent, if body is not nil
-) ([]byte, error) {
+func (c *FmClient) DoRequestWithHeaders(
+	ctx context.Context,
+	method string,
+	path string,
+	params map[string]string,
+	headers map[string]string,
+	body io.Reader,
+	contentType string,
+) ([]byte, http.Header, error) {
 
 	// Form the URL and add query parameters if any
 	fmUrl, err := url.Parse(fmt.Sprintf("https://%s/%s", c.fmAddress, strings.TrimPrefix(path, "/")))
 	if err != nil {
-		return nil, NewFMError(
+		return nil, nil, NewFMError(
 			GeneralErrors,
 			fmt.Sprintf("Unable to form the URL %s %s", c.fmAddress, path),
 			err,
@@ -332,7 +332,7 @@ func (c *FmClient) DoRequest(
 	if body != nil {
 		bodyBytes, err = io.ReadAll(body)
 		if err != nil {
-			return nil, NewFMError(GeneralErrors, "failed to read request body", err)
+			return nil, nil, NewFMError(GeneralErrors, "failed to read request body", err)
 		}
 	}
 	var reqBody io.Reader
@@ -341,7 +341,7 @@ func (c *FmClient) DoRequest(
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, method, fmUrl.String(), reqBody)
 	if err != nil {
-		return nil, NewFMError(
+		return nil, nil, NewFMError(
 			GeneralErrors,
 			fmt.Sprintf("Error in creating request for %s:%s", method, fmUrl.String()),
 			err,
@@ -369,7 +369,7 @@ func (c *FmClient) DoRequest(
 	// Perform the operation
 	resp, err := c.RetryRequest(ctx, httpReq)
 	if err != nil {
-		return nil, NewFMError(
+		return nil, nil, NewFMError(
 			CommunicationErrors,
 			fmt.Sprintf("error when making request:  %s:%s", method, fmUrl.String()),
 			err,
@@ -379,7 +379,7 @@ func (c *FmClient) DoRequest(
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, NewFMError(
+		return nil, resp.Header, NewFMError(
 			GeneralErrors,
 			fmt.Sprintf(
 				"FM request %s:%s failed when reading the response body.",
@@ -392,9 +392,10 @@ func (c *FmClient) DoRequest(
 	tflog.Info(ctx, "FM Client DoRequest Response: ", map[string]any{
 		"ReturnCode":   resp.StatusCode,
 		"ResponseBody": string(respBody),
+		"Location":     resp.Header.Get("Location"),
 	})
 	if resp.StatusCode >= 300 {
-		return respBody, NewFMError(
+		return respBody, resp.Header, NewFMError(
 			resp.StatusCode,
 			fmt.Sprintf(
 				"FM request %s %s failed with error\n %s\nerror content\n %s",
@@ -406,5 +407,18 @@ func (c *FmClient) DoRequest(
 			nil,
 		)
 	}
-	return respBody, nil
+	return respBody, resp.Header, nil
+}
+
+func (c *FmClient) DoRequest(
+	ctx context.Context,
+	method string,
+	path string,
+	params map[string]string,
+	headers map[string]string,
+	body io.Reader,
+	contentType string,
+) ([]byte, error) {
+	respBody, _, err := c.DoRequestWithHeaders(ctx, method, path, params, headers, body, contentType)
+	return respBody, err
 }

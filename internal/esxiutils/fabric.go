@@ -532,11 +532,11 @@ type ObjectRef struct {
 }
 
 type EsxiFabric struct {
-	ConnectionId  string          `json:"connId,omitempty"`
-	DatacenterRef ObjectRef       `json:"dcRef,omitempty"`
-	ImageId       string          `json:"imageName,omitempty"`
-	FormFactor    string          `json:"formFactor,omitempty"`
-	HostSpecs     []*EsxiHostSpec `json:"hostSpecs"`
+	ConnectionId    string          `json:"connId,omitempty"`
+	DatacenterRef   ObjectRef       `json:"dcRef,omitempty"`
+	ImageId         string          `json:"imageName,omitempty"`
+	FormFactor      string          `json:"formFactor,omitempty"`
+	HostSpecs       []*EsxiHostSpec `json:"hostSpecs"`
 }
 
 type DnsServer struct {
@@ -637,6 +637,7 @@ type UpgradeSpec struct {
 	MonitoringDomainId string            `json:"monitoringDomainId,omitempty"`
 	ConnectionId       string            `json:"-"`
 	UpgradeName        string            `json:"upgradeName,omitempty"`
+	UpgradeApproach    string            `json:"upgradeApproach,omitempty"`
 	NodeDetails        []UpgradeNodeSpec `json:"nodeDetails,omitempty"`
 }
 
@@ -652,6 +653,7 @@ func GetDiff(
 	intentSpec *EsxiFabric,
 	deploymentId string,
 	client *fmclient.FmClient,
+	upgradeApproach string,
 ) (*StateToIntent, error) {
 
 	fmResp := DeploymentResp{}
@@ -679,15 +681,19 @@ func GetDiff(
 		)
 	}
 
+	if upgradeApproach == "" {
+		upgradeApproach = "deleteFirst"
+	}
 	changeSpec := &StateToIntent{
 		VmNameChanges: []NameChangeSpec{},
 		DeleteVMs:     []DeleteNodeSpec{},
 		AddVMs:        []AddNodeSpec{},
 		UpgradeVMs: &UpgradeSpec{
-			ImageId:      intentSpec.ImageId,
-			ConnectionId: intentSpec.ConnectionId,
-			UpgradeName:  fmt.Sprintf("TF-upgrade-%s", uuid.New().String()),
-			NodeDetails:  []UpgradeNodeSpec{},
+			ImageId:         intentSpec.ImageId,
+			ConnectionId:    intentSpec.ConnectionId,
+			UpgradeName:     fmt.Sprintf("TF-upgrade-%s", uuid.New().String()),
+			UpgradeApproach: upgradeApproach,
+			NodeDetails:     []UpgradeNodeSpec{},
 		},
 	}
 
@@ -1015,10 +1021,18 @@ func GetDeploymentUpdate(
 	}
 
 	// Copy the outer data from the first element
-	inSpec.ConnectionId = fmResp.Deployments[0].Spec.ConnectionId
-	inSpec.DatacenterRef.VcKey = fmResp.Deployments[0].Spec.DatacenterRef.VcKey
-	inSpec.ImageId = fmResp.Deployments[0].Spec.ImageId
-	inSpec.FormFactor = fmResp.Deployments[0].Spec.FormFactor
+	if inSpec.ConnectionId == "" {
+		inSpec.ConnectionId = fmResp.Deployments[0].Spec.ConnectionId
+	}
+	if inSpec.DatacenterRef.VcKey == "" {
+		inSpec.DatacenterRef.VcKey = fmResp.Deployments[0].Spec.DatacenterRef.VcKey
+	}
+	if inSpec.ImageId == "" {
+		inSpec.ImageId = fmResp.Deployments[0].Spec.ImageId
+	}
+	if inSpec.FormFactor == "" {
+		inSpec.FormFactor = fmResp.Deployments[0].Spec.FormFactor
+	}
 
 	inSpecProcessed := make([]bool, len(inSpec.HostSpecs))
 	respSpecProcessed := make([]bool, len(fmResp.Deployments))
