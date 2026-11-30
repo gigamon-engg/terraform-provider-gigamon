@@ -159,7 +159,13 @@ func (p *GigamonProvider) Resources(ctx context.Context) []func() resource.Resou
 		securetunnelcertsresources.NewCloudSSLKeys,
 
 		// Common Resources
+		commonresources.NewUnifiedMonSess,
 		commonresources.NewMonSess,
+		commonresources.NewAWSMonitoringDomain,
+		commonresources.NewAzureMonitoringDomain,
+		commonresources.NewAWSNodeGroupConfig,
+		commonresources.NewAzureNodeGroupConfig,
+		commonresources.NewUCTVAdvancedSettings,
 		commonresources.NewDedupConfig,
 		commonresources.NewSlicing,
 		commonresources.NewMasking,
@@ -169,6 +175,7 @@ func (p *GigamonProvider) Resources(ctx context.Context) []func() resource.Resou
 		commonresources.NewAmi,
 		commonresources.NewAmx,
 		commonresources.NewAppViz,
+		commonresources.NewInlineVSeriesDeployment,
 		commonresources.New5GCloud,
 		commonresources.NewEvp5g,
 		commonresources.New5GSBI,
@@ -183,6 +190,8 @@ func (p *GigamonProvider) Resources(ctx context.Context) []func() resource.Resou
 		commonresources.NewTunnelOut,
 		commonresources.NewRawEndpoint,
 		commonresources.NewEndpointIfaceMapping,
+		commonresources.NewAWSCredential,
+		commonresources.NewAzureCredential,
 	}
 }
 
@@ -197,6 +206,7 @@ func (p *GigamonProvider) DataSources(ctx context.Context) []func() datasource.D
 		esxidatasources.NewEsxiHosts,
 
 		commondatasources.NewVSeriesInterfaces,
+		commondatasources.NewVSeriesNodesDataSource,
 
 		// Third Party Orchestration
 		thirdpartyorchestrationdatasources.NewThirdPartyOrchestrationMDDataSource,
@@ -205,6 +215,14 @@ func (p *GigamonProvider) DataSources(ctx context.Context) []func() datasource.D
 		// Secure Tunnel Certificates
 		securetunnelcertsdatasources.NewCloudCaCertDataSource,
 		securetunnelcertsdatasources.NewCloudSSLKeysDataSource,
+
+		// Common Data Sources
+		commondatasources.NewAWSCredentialsDataSource,
+		commondatasources.NewAWSCredentialDataSource,
+		commondatasources.NewMonitoringDomainDataSource,
+		commondatasources.NewUnifiedMonitoringSessionsDataSource,
+		commondatasources.NewAwsInventoryRegions,
+		commondatasources.NewAWSVpcDetailsDataSource,
 	}
 }
 

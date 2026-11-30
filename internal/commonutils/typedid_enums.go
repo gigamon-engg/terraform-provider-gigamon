@@ -18,16 +18,21 @@ package commonutils
 
 // Modules
 const (
-	ModuleMonitoringDomain     Module = "monitoringDomain"
-	ModuleConnection           Module = "connection"
-	ModuleMonitoringSess       Module = "monitoringSession"
-	ModuleMap                  Module = "map"
-	ModuleApp                  Module = "app"
-	ModuleTunnelIn             Module = "tunnelIn"
-	ModuleTunnelOut            Module = "tunnelOut"
-	ModuleFabric               Module = "fabric"
-	ModuleRawEndpoint          Module = "rawEndpoint"
-	ModuleEndpointIfaceMapping Module = "endpointIfaceMapping"
+	ModuleMonitoringDomain        Module = "monitoringDomain"
+	ModuleConnection              Module = "connection"
+	ModuleAWSCredential           Module = "awsCredential"
+	ModuleAzureCredential         Module = "azureCredential"
+	ModuleMonitoringSess          Module = "monitoringSession"
+	ModuleUnifiedMonitoringSess   Module = "unifiedMonitoringSession"
+	ModuleInlineVSeriesDeployment Module = "inlineVSeriesDeployment"
+	ModuleMap                     Module = "map"
+	ModuleApp                     Module = "app"
+	ModuleTunnelIn                Module = "tunnelIn"
+	ModuleTunnelOut               Module = "tunnelOut"
+	ModuleFabric                  Module = "fabric"
+	ModuleNodeGroupConfig         Module = "nodeGroupConfig"
+	ModuleRawEndpoint             Module = "rawEndpoint"
+	ModuleEndpointIfaceMapping    Module = "endpointIfaceMapping"
 )
 
 // Cloud Platforms Types
@@ -35,6 +40,9 @@ const (
 	// Internal FM APIs for Third Party Orchestration still refer anyCloud
 	TypeThirdPartyOrchestration Type = "anyCloud"
 	TypeVMWareESXi              Type = "vmwareEsxi"
+	TypeAWS                     Type = "aws"
+	TypeAzure                   Type = "azure"
+	TypeOpenStack               Type = "openstack"
 )
 
 // Map Types
@@ -55,6 +63,7 @@ const (
 	TypeAmi             Type = "ami"
 	TypeAmx             Type = "amx"
 	TypeAppViz          Type = "appviz"
+	TypeUMSAppViz       Type = "umsAppviz"
 	Type5GCloud         Type = "5GCloud"
 	Type5GEvp           Type = "5GEvp"
 	Type5GSBI           Type = "5GSBI"
