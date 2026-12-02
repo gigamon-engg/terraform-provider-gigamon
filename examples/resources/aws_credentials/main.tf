@@ -23,8 +23,8 @@ provider "gigamon" {
 
 resource "gigamon_aws_credential" "example" {
   name       = "mustaq-aws"
-  access_key = "AKIATSBSSFRJ5XJOI6W6"
-  secret_key = "p8jHzvUm/4IljCwwPNmlP/jcF3U5UBA3Nuq0EtDP"
+  access_key = "<ACCESS_KEY>"
+  secret_key = "<SECRET_KEY>"
 }
 
 data "gigamon_aws_credential" "by_id" {
