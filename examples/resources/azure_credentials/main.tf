@@ -25,7 +25,7 @@ resource "gigamon_azure_credential" "example" {
   name                   = "CRED12"
   azure_environment      = "Azure"
   application_client_id  = "ae6f3942-a30d-48f7-9309-f99f6c6b8bc9"
-  application_secret_key = "Ldz8Q~geufrrLF1puUp~vzVVgfswGxIdZmzlwb1d"
+  application_secret_key = "<SECRET_KEY>"
   tenant_id              = "ad46cbb4-441b-4e7d-a40e-c08ff7dedaf0"
 }
 
